@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitGuard – Analytics Dashboard</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+
+  <!-- GitGuard Styles -->
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<!-- ════════════════════════════════════════════════════════════
+     LOADING OVERLAY
+     ════════════════════════════════════════════════════════════ -->
+<div class="loading-overlay" id="loadingOverlay">
+  <div class="spinner"></div>
+  <p style="color:var(--text-muted);font-size:0.85rem">Loading GitGuard dashboard…</p>
+</div>
+
+<!-- ════════════════════════════════════════════════════════════
+     TOAST CONTAINER
+     ════════════════════════════════════════════════════════════ -->
+<div class="toast-container" id="toastContainer"></div>
+
+<!-- ════════════════════════════════════════════════════════════
+     APP LAYOUT
+     ════════════════════════════════════════════════════════════ -->
+<div class="app-layout">
+
+  <!-- ── SIDEBAR ──────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <div class="logo-badge">
+        <div class="logo-icon">🛡</div>
+        <div class="logo-text">
+          <h1>GitGuard</h1>
+          <span>Workflow Enforcer</span>
+        </div>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="nav-section-label">Dashboard</div>
+
+      <button class="nav-item active" data-section="sectionOverview">
+        <span class="nav-icon">📊</span> Overview
+      </button>
+      <button class="nav-item" data-section="sectionCharts">
+        <span class="nav-icon">📈</span> Charts
+      </button>
+      <button class="nav-item" data-section="sectionViolations">
+        <span class="nav-icon">⚠️</span> Violations
+      </button>
+      <button class="nav-item" data-section="sectionTimeline">
+        <span class="nav-icon">🕐</span> Timeline
+      </button>
+      <button class="nav-item" data-section="sectionFailures">
+        <span class="nav-icon">❌</span> Failures
+      </button>
+      <button class="nav-item" data-section="sectionAllResults">
+        <span class="nav-icon">📋</span> All Results
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="api-status">
+        <div class="status-dot" id="apiStatusDot"></div>
+        <span id="apiStatusLabel">Connecting…</span>
+      </div>
+      <div style="margin-top:6px;font-size:0.68rem;color:var(--text-muted)" id="lastUpdated">
+        Never updated
+      </div>
+    </div>
+  </aside>
+
+  <!-- ── TOPBAR ────────────────────────────────────────────────── -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <h2>Analytics Dashboard</h2>
+      <p>Real-time Git hook metrics &amp; enforcement analytics</p>
+    </div>
+    <div class="topbar-right">
+      <div class="refresh-indicator" id="refreshIndicator">
+        <div class="spinner-sm"></div>
+        <span>Refreshing…</span>
+      </div>
+      <button class="btn btn-ghost" id="btnRefresh">
+        🔄 Refresh
+      </button>
+      <button class="btn btn-danger" id="btnClearResults">
+        🗑 Clear Data
+      </button>
+    </div>
+  </header>
+
+  <!-- ── MAIN CONTENT ──────────────────────────────────────────── -->
+  <main class="main-content">
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 1: OVERVIEW – Stat Cards
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionOverview">
+      <div class="stats-grid">
+
+        <div class="stat-card info">
+          <div class="stat-header">
+            <span class="stat-label">Total Events</span>
+            <span class="stat-icon">🔢</span>
+          </div>
+          <div class="stat-value" id="statTotal">—</div>
+          <div class="stat-sub">All hook events recorded</div>
+        </div>
+
+        <div class="stat-card pass">
+          <div class="stat-header">
+            <span class="stat-label">Passed</span>
+            <span class="stat-icon">✅</span>
+          </div>
+          <div class="stat-value" id="statPassed">—</div>
+          <div class="stat-sub" id="statPassedSub">hooks passed successfully</div>
+        </div>
+
+        <div class="stat-card fail">
+          <div class="stat-header">
+            <span class="stat-label">Failed</span>
+            <span class="stat-icon">❌</span>
+          </div>
+          <div class="stat-value" id="statFailed">—</div>
+          <div class="stat-sub">hooks blocked commits/pushes</div>
+        </div>
+
+        <div class="stat-card purple">
+          <div class="stat-header">
+            <span class="stat-label">Pass Rate</span>
+            <span class="stat-icon">🎯</span>
+          </div>
+          <div class="stat-value" id="statPassRate">—</div>
+          <div class="stat-sub">of all hook events</div>
+        </div>
+
+        <div class="stat-card cyan">
+          <div class="stat-header">
+            <span class="stat-label">Today</span>
+            <span class="stat-icon">☀️</span>
+          </div>
+          <div class="stat-value" id="statToday">—</div>
+          <div class="stat-sub">events in last 24h</div>
+        </div>
+
+        <div class="stat-card warn">
+          <div class="stat-header">
+            <span class="stat-label">This Week</span>
+            <span class="stat-icon">📅</span>
+          </div>
+          <div class="stat-value" id="statWeek">—</div>
+          <div class="stat-sub">events in last 7 days</div>
+        </div>
+
+        <div class="stat-card info">
+          <div class="stat-header">
+            <span class="stat-label">Most Active Hook</span>
+            <span class="stat-icon">🏆</span>
+          </div>
+          <div class="stat-value" style="font-size:1rem;padding-top:4px" id="statMostHook">—</div>
+          <div class="stat-sub">highest event count</div>
+        </div>
+
+        <div class="stat-card fail">
+          <div class="stat-header">
+            <span class="stat-label">Top Violation</span>
+            <span class="stat-icon">⚠️</span>
+          </div>
+          <div class="stat-value" style="font-size:0.78rem;line-height:1.4;padding-top:4px" id="statError">—</div>
+          <div class="stat-sub">most frequent issue</div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 2: CHARTS
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionCharts">
+      <div class="charts-grid">
+
+        <!-- Pass / Fail Doughnut -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">Pass vs Fail</div>
+              <div class="chart-subtitle">All hook events by outcome</div>
+            </div>
+            <span class="chart-badge">Doughnut</span>
+          </div>
+          <div class="chart-doughnut-wrapper">
+            <div class="chart-container" style="height:160px">
+              <canvas id="chartPassFail"></canvas>
+            </div>
+            <div class="chart-legend" id="passFailLegend">
+              <!-- populated by JS -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Commit Types Bar -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">Commit Types Distribution</div>
+              <div class="chart-subtitle">Conventional commit type breakdown</div>
+            </div>
+            <span class="chart-badge">Bar</span>
+          </div>
+          <div class="chart-container" style="height:180px">
+            <canvas id="chartCommitTypes"></canvas>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Hook Breakdown (full width) -->
+      <div style="margin-top:20px">
+        <div class="chart-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">Hook Breakdown</div>
+              <div class="chart-subtitle">Pass &amp; fail counts per hook script</div>
+            </div>
+            <span class="chart-badge">Grouped Bar</span>
+          </div>
+          <div class="chart-container" style="height:200px">
+            <canvas id="chartHookBreakdown"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 3: VIOLATIONS
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionViolations">
+      <div class="charts-grid">
+
+        <!-- Top Violations List -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">Top Violations</div>
+              <div class="chart-subtitle">Most frequent policy violations</div>
+            </div>
+            <span class="chart-badge">Ranked</span>
+          </div>
+          <div id="violationsList">
+            <div class="empty-state">
+              <div class="empty-icon">⏳</div>Loading violations…
+            </div>
+          </div>
+        </div>
+
+        <!-- Branch Activity -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">Branch Activity</div>
+              <div class="chart-subtitle">Hook events per branch</div>
+            </div>
+            <span class="chart-badge">Bars</span>
+          </div>
+          <div id="branchActivity" style="padding-top:8px">
+            <div class="empty-state">
+              <div class="empty-icon">⏳</div>Loading branches…
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 4: TIMELINE
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionTimeline">
+
+      <!-- 30-day activity line chart -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <div class="chart-title">Activity Timeline</div>
+            <div class="chart-subtitle">Daily hook events over the last 30 days</div>
+          </div>
+          <span class="chart-badge">30 Days</span>
+        </div>
+        <div class="chart-container" style="height:200px">
+          <canvas id="chartTimeline"></canvas>
+        </div>
+      </div>
+
+      <!-- Hourly distribution bar chart -->
+      <div class="chart-card" style="margin-top:20px">
+        <div class="chart-header">
+          <div>
+            <div class="chart-title">Hourly Distribution</div>
+            <div class="chart-subtitle">Hook events grouped by hour of day (UTC)</div>
+          </div>
+          <span class="chart-badge">24h Heatmap</span>
+        </div>
+        <div class="chart-container" style="height:160px">
+          <canvas id="chartHourly"></canvas>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 5: RECENT FAILURES
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionFailures">
+      <div class="table-card">
+        <div class="table-header">
+          <div class="table-title">❌ Recent Failures</div>
+          <span class="chart-badge">Last 10</span>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Hook</th>
+                <th>Type</th>
+                <th>Branch &amp; Violations</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="failuresTableBody">
+              <tr><td colspan="5" class="empty-state">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════════════════
+         SECTION 6: ALL RESULTS
+         ════════════════════════════════════════════════════════ -->
+    <section id="sectionAllResults">
+      <div class="table-card">
+        <div class="table-header">
+          <div class="table-title">📋 All Hook Results</div>
+          <span class="chart-badge">Last 50</span>
+        </div>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Status</th>
+                <th>Hook</th>
+                <th>Commit Type</th>
+                <th>Branch</th>
+                <th>Violations</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="resultsTableBody">
+              <tr><td colspan="7" class="empty-state">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main><!-- /main-content -->
+
+</div><!-- /app-layout -->
+
+<!-- GitGuard JS -->
+<script src="dashboard.js"></script>
+</body>
+</html>

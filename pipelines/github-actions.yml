@@ -1,0 +1,475 @@
+# =============================================================================
+# GitGuard – pipelines/github-actions.yml
+# =============================================================================
+# Copy this file to: .github/workflows/ci.yml
+#
+# Pipeline stages:
+#   1. lint          → flake8 + black format check
+#   2. test          → pytest with coverage report
+#   3. validate      → commit message format check (on PRs)
+#   4. security      → secret scanning on changed files
+#   5. docker-build  → build & verify Docker image (main branch only)
+#   6. notify        → summary report on completion
+#
+# Triggers:
+#   - push to:  main, develop, feature/**
+#   - pull_request to: main, develop
+# =============================================================================
+
+name: GitGuard CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "feature/**"
+      - "fix/**"
+      - "refactor/**"
+  pull_request:
+    branches:
+      - main
+      - develop
+
+# Cancel in-progress runs when a new push comes in (saves CI minutes)
+concurrency:
+  group:  ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# ── Global environment ────────────────────────────────────────────────────────
+env:
+  PYTHON_VERSION:   "3.12"
+  REGISTRY:         ghcr.io
+  IMAGE_NAME:       ${{ github.repository_owner }}/gitguard-api
+
+# ══════════════════════════════════════════════════════════════════════════════
+jobs:
+
+  # ── JOB 1: Lint & Format ───────────────────────────────────────────────────
+  lint:
+    name: "🔍 Lint & Format Check"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install lint dependencies
+        run: |
+          pip install --upgrade pip
+          pip install flake8 black isort
+
+      - name: Run Black (format check)
+        run: |
+          echo "▶ Checking code formatting with Black..."
+          black --check --diff \
+            hook_scripts/ \
+            backend/ \
+            api_client/ \
+            tests/ \
+          || (echo "✘ Black found formatting issues. Run: black ." && exit 1)
+        continue-on-error: true   # Warn but don't block (formatting is advisory)
+
+      - name: Run flake8 (style & error check)
+        run: |
+          echo "▶ Running flake8..."
+          flake8 \
+            hook_scripts/ \
+            backend/ \
+            api_client/ \
+            tests/ \
+            --max-line-length=100 \
+            --extend-ignore=E203,W503,E501 \
+            --exclude=__pycache__,.git,*.pyc \
+            --format="%(path)s:%(row)d:%(col)d: %(code)s %(text)s"
+
+      - name: Run isort (import order check)
+        run: |
+          echo "▶ Checking import ordering with isort..."
+          isort --check-only --diff \
+            hook_scripts/ \
+            backend/ \
+            api_client/ \
+            tests/
+        continue-on-error: true   # Advisory only
+
+
+  # ── JOB 2: Test Suite ─────────────────────────────────────────────────────
+  test:
+    name: "🧪 Run Tests (pytest)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: lint
+
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+      fail-fast: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest-cov
+
+      - name: Ensure log & database directories exist
+        run: |
+          mkdir -p logs database
+
+      - name: Run pytest with coverage
+        run: |
+          echo "▶ Running test suite..."
+          pytest tests/ \
+            --tb=short \
+            --verbose \
+            --color=yes \
+            --cov=hook_scripts \
+            --cov=backend \
+            --cov=api_client \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --cov-report=html:htmlcov \
+            --cov-fail-under=70 \
+            -p no:cacheprovider
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name:            coverage-report
+          path:            htmlcov/
+          retention-days:  7
+
+      - name: Upload coverage to Codecov (optional)
+        uses: codecov/codecov-action@v4
+        if: matrix.python-version == '3.12'
+        with:
+          file:  coverage.xml
+          flags: unittests
+          name:  gitguard-coverage
+        continue-on-error: true   # Don't fail if Codecov token not set
+
+
+  # ── JOB 3: Commit Message Validation ──────────────────────────────────────
+  validate-commits:
+    name: "📝 Validate Commit Messages"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only run on pull requests (we can check all commits in the PR)
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # Full history so we can check all PR commits
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Validate all commits in this PR
+        run: |
+          echo "▶ Checking commit messages in this PR..."
+          echo ""
+
+          # Get commit SHAs introduced by this PR
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          FAILED=0
+          TOTAL=0
+
+          git log "${BASE_SHA}..${HEAD_SHA}" --format="%H %s" | while read sha subject; do
+            TOTAL=$((TOTAL + 1))
+            FULL_MSG=$(git log -1 --format="%B" "${sha}")
+            TMPFILE=$(mktemp)
+            echo "${FULL_MSG}" > "${TMPFILE}"
+
+            echo "Checking: ${sha:0:8} → ${subject}"
+
+            if python hook_scripts/commit_validator.py "${TMPFILE}"; then
+              echo "  ✔ Valid"
+            else
+              echo "  ✘ Invalid commit message"
+              FAILED=$((FAILED + 1))
+            fi
+
+            rm -f "${TMPFILE}"
+          done
+
+          if [ "${FAILED}" -gt 0 ]; then
+            echo ""
+            echo "✘ ${FAILED} commit(s) have invalid message format."
+            echo "  Fix using: git rebase -i HEAD~N and amend messages."
+            exit 1
+          fi
+
+          echo ""
+          echo "✔ All commit messages are valid."
+
+
+  # ── JOB 4: Security Scan ──────────────────────────────────────────────────
+  security:
+    name: "🔐 Secret & Security Scan"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install GitGuard dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run GitGuard secret scanner on all Python files
+        run: |
+          echo "▶ Running GitGuard secret scanner..."
+          echo ""
+
+          FAILED=0
+
+          # Find all Python files (excluding __pycache__, .git, venv)
+          while IFS= read -r -d '' file; do
+            result=$(python - << 'PYEOF'
+import sys
+sys.path.insert(0, 'hook_scripts')
+from secret_scanner import scan_content
+from pathlib import Path
+
+filepath = "$file"
+try:
+    content = Path(filepath).read_text(encoding='utf-8')
+    findings = scan_content(filepath, content)
+    if findings:
+        for f in findings:
+            print(f"  ✘  {f['file']}:{f['line_number']}  [{f['pattern_label']}]")
+        sys.exit(1)
+    else:
+        sys.exit(0)
+except Exception as e:
+    sys.exit(0)  # Skip unreadable files
+PYEOF
+            )
+            if [ $? -ne 0 ]; then
+              echo "${result}"
+              FAILED=$((FAILED + 1))
+            fi
+          done < <(find . \
+            -name "*.py" \
+            -not -path "./.git/*" \
+            -not -path "./__pycache__/*" \
+            -not -path "./venv/*" \
+            -not -path "./.venv/*" \
+            -print0)
+
+          if [ "${FAILED}" -gt 0 ]; then
+            echo ""
+            echo "✘ Secret scan FAILED: ${FAILED} file(s) contain potential secrets."
+            echo "  Remove hardcoded values and use environment variables."
+            exit 1
+          fi
+
+          echo "✔ Secret scan passed. No hardcoded secrets found."
+
+      - name: Run pip-audit (dependency vulnerability check)
+        run: |
+          pip install pip-audit
+          echo "▶ Auditing Python dependencies for known vulnerabilities..."
+          pip-audit --requirement requirements.txt --format=columns || true
+        continue-on-error: true   # Advisory — don't block on dep vulns
+
+
+  # ── JOB 5: Docker Build & Verify ──────────────────────────────────────────
+  docker-build:
+    name: "🐳 Docker Build & Verify"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [test, security]
+    # Only build Docker image on pushes to main or develop
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Docker image (no push — verification only)
+        uses: docker/build-push-action@v5
+        with:
+          context:    .
+          file:       docker/Dockerfile
+          target:     runtime
+          push:       false
+          tags:       ${{ steps.meta.outputs.tags }}
+          labels:     ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+          # Output the image for subsequent steps
+          load:       true
+
+      - name: Start container and verify health
+        run: |
+          echo "▶ Starting GitGuard container..."
+
+          docker run -d \
+            --name gitguard-test \
+            -p 5000:5000 \
+            -e FLASK_ENV=production \
+            gitguard-api:${{ github.ref_name }}
+
+          echo "▶ Waiting for container to become healthy..."
+          RETRIES=10
+          until curl -sf http://localhost:5000/api/health > /dev/null; do
+            RETRIES=$((RETRIES - 1))
+            if [ "${RETRIES}" -le 0 ]; then
+              echo "✘ Container failed to become healthy."
+              docker logs gitguard-test
+              exit 1
+            fi
+            echo "  Waiting... (${RETRIES} attempts left)"
+            sleep 3
+          done
+
+          echo ""
+          echo "▶ Container health check:"
+          curl -s http://localhost:5000/api/health | python -m json.tool
+
+          echo ""
+          echo "▶ Root endpoint:"
+          curl -s http://localhost:5000/ | python -m json.tool
+
+          echo ""
+          echo "✔ Docker container is healthy."
+
+      - name: Post a test hook result to the container
+        run: |
+          echo "▶ Sending test hook result via API..."
+
+          RESPONSE=$(curl -sf -X POST http://localhost:5000/api/hook-result \
+            -H "Content-Type: application/json" \
+            -d '{
+              "hook_name":  "secret_scanner",
+              "status":     "pass",
+              "message":    "CI pipeline verification",
+              "source":     "github-actions",
+              "branch":     "${{ github.ref_name }}"
+            }')
+
+          echo "${RESPONSE}" | python -m json.tool
+
+          SUCCESS=$(echo "${RESPONSE}" | python -c "import sys,json; d=json.load(sys.stdin); print(d.get('success','false'))")
+          if [ "${SUCCESS}" != "True" ]; then
+            echo "✘ API POST test failed."
+            exit 1
+          fi
+
+          echo "✔ API integration verified."
+
+      - name: Stop and remove test container
+        if: always()
+        run: docker rm -f gitguard-test || true
+
+      # ── Optional: Push to GHCR (requires GITHUB_TOKEN) ──────────────────
+      # Uncomment and add secrets to push images to GitHub Container Registry
+
+      # - name: Log in to GitHub Container Registry
+      #   uses: docker/login-action@v3
+      #   with:
+      #     registry: ${{ env.REGISTRY }}
+      #     username: ${{ github.actor }}
+      #     password: ${{ secrets.GITHUB_TOKEN }}
+
+      # - name: Push Docker image to GHCR
+      #   uses: docker/build-push-action@v5
+      #   with:
+      #     context:    .
+      #     file:       docker/Dockerfile
+      #     target:     runtime
+      #     push:       true
+      #     tags:       ${{ steps.meta.outputs.tags }}
+      #     labels:     ${{ steps.meta.outputs.labels }}
+      #     cache-from: type=gha
+      #     cache-to:   type=gha,mode=max
+
+
+  # ── JOB 6: Pipeline Summary ───────────────────────────────────────────────
+  summary:
+    name: "📋 Pipeline Summary"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [lint, test, security, docker-build]
+    if: always()   # Always run, even if earlier jobs failed
+
+    steps:
+      - name: Generate summary report
+        run: |
+          echo "# GitGuard CI/CD Pipeline Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| 🔍 Lint & Format   | ${{ needs.lint.result }} |"           >> $GITHUB_STEP_SUMMARY
+          echo "| 🧪 Test Suite      | ${{ needs.test.result }} |"           >> $GITHUB_STEP_SUMMARY
+          echo "| 🔐 Security Scan   | ${{ needs.security.result }} |"       >> $GITHUB_STEP_SUMMARY
+          echo "| 🐳 Docker Build    | ${{ needs.docker-build.result }} |"   >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Branch:** \`${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit:** \`${{ github.sha }}\`"       >> $GITHUB_STEP_SUMMARY
+          echo "**Triggered by:** ${{ github.actor }}"  >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          # Determine overall status
+          if [[ "${{ needs.test.result }}" == "success" && "${{ needs.security.result }}" == "success" ]]; then
+            echo "## ✅ Pipeline PASSED" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "## ❌ Pipeline FAILED" >> $GITHUB_STEP_SUMMARY
+            echo "Check job logs above for details." >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Fail pipeline if critical jobs failed
+        if: |
+          needs.test.result     == 'failure' ||
+          needs.security.result == 'failure'
+        run: |
+          echo "✘ Critical jobs failed. Pipeline is marked as failed."
+          exit 1

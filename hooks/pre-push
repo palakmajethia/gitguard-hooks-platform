@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# =============================================================================
+# GitGuard – pre-push Hook
+# =============================================================================
+# Triggered automatically by Git BEFORE commits are pushed to a remote.
+#
+# Git passes the remote name and URL as arguments:
+#   $1 = remote name  (e.g. "origin")
+#   $2 = remote URL   (e.g. "https://github.com/user/repo.git")
+#
+# Git also pipes commit range info to stdin:
+#   <local_ref> <local_sha1> <remote_ref> <remote_sha1>
+#
+# Runs:
+#   1. Test Runner → runs pytest; blocks push if any test fails
+#
+# If tests fail:
+#   - The push is BLOCKED (exit 1)
+#   - Results are sent to the GitGuard backend API
+#
+# To bypass (emergencies only):
+#   git push --no-verify
+# =============================================================================
+
+set -euo pipefail
+
+# ── Resolve project root ──────────────────────────────────────────────────────
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+if [[ "${SCRIPT_DIR}" == *"/.git/hooks"* ]]; then
+    PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+fi
+
+HOOK_SCRIPTS_DIR="${PROJECT_ROOT}/hook_scripts"
+API_CLIENT="${PROJECT_ROOT}/api_client/send_results.py"
+
+# ── Remote info passed by Git ─────────────────────────────────────────────────
+REMOTE_NAME="${1:-origin}"
+REMOTE_URL="${2:-unknown}"
+
+# ── Colors ────────────────────────────────────────────────────────────────────
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+RESET='\033[0m'
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+print_banner() {
+    echo ""
+    echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════════════════╗${RESET}"
+    echo -e "${CYAN}${BOLD}║           GitGuard  ›  Pre-Push Gate                     ║${RESET}"
+    echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════════════════╝${RESET}"
+    echo ""
+    echo -e "  Remote : ${BOLD}${REMOTE_NAME}${RESET} (${REMOTE_URL})"
+    echo ""
+}
+
+print_pass() {
+    echo -e "${GREEN}${BOLD}  ✔  $1${RESET}"
+}
+
+print_fail() {
+    echo -e "${RED}${BOLD}  ✘  $1${RESET}"
+}
+
+print_warn() {
+    echo -e "${YELLOW}  ⚠  $1${RESET}"
+}
+
+print_step() {
+    echo -e "${CYAN}${BOLD}▶ $1${RESET}"
+}
+
+send_result() {
+    local hook_name="$1"
+    local status="$2"
+    local message="$3"
+
+    if [[ -f "${API_CLIENT}" ]]; then
+        python "${API_CLIENT}" \
+            --hook "${hook_name}" \
+            --status "${status}" \
+            --message "${message}" \
+            --source "pre-push" \
+            --remote "${REMOTE_NAME}" \
+            2>/dev/null || true
+    fi
+}
+
+detect_python() {
+    if command -v python3 &>/dev/null; then
+        echo "python3"
+    elif command -v python &>/dev/null; then
+        echo "python"
+    else
+        echo ""
+    fi
+}
+
+PYTHON=$(detect_python)
+
+# ── Read stdin: Git passes commit range info ──────────────────────────────────
+# Format: <local_ref> <local_sha1> <remote_ref> <remote_sha1>
+# We read it so the hook consumes stdin (required), but we don't need it here.
+PUSH_COMMITS=""
+while IFS= read -r line; do
+    PUSH_COMMITS+="${line}\n"
+done
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+main() {
+    print_banner
+
+    # Verify Python
+    if [[ -z "${PYTHON}" ]]; then
+        print_fail "Python not found. Cannot run GitGuard pre-push checks."
+        exit 1
+    fi
+
+    # Verify hook_scripts/ directory
+    if [[ ! -d "${HOOK_SCRIPTS_DIR}" ]]; then
+        print_fail "hook_scripts/ directory not found at: ${HOOK_SCRIPTS_DIR}"
+        exit 1
+    fi
+
+    # Change to project root so pytest can find tests/
+    cd "${PROJECT_ROOT}"
+
+    OVERALL_STATUS="pass"
+    FAILED_CHECKS=()
+
+    # =========================================================================
+    # CHECK 1 – Test Runner (pytest)
+    # =========================================================================
+    print_step "Check 1/1 – Running Test Suite (pytest)"
+    echo ""
+
+    if ${PYTHON} "${HOOK_SCRIPTS_DIR}/test_runner.py"; then
+        print_pass "All tests passed."
+        send_result "test_runner" "pass" "All pytest tests passed before push"
+    else
+        print_fail "Test suite FAILED."
+        OVERALL_STATUS="fail"
+        FAILED_CHECKS+=("Test Runner (pytest)")
+        send_result "test_runner" "fail" "Pytest tests failed — push blocked"
+    fi
+
+    echo ""
+
+    # =========================================================================
+    # Final Verdict
+    # =========================================================================
+    echo -e "${CYAN}${BOLD}══════════════════════════════════════════════════════════════${RESET}"
+
+    if [[ "${OVERALL_STATUS}" == "pass" ]]; then
+        echo ""
+        print_pass "All pre-push checks passed!"
+        echo -e "${GREEN}  Pushing to ${REMOTE_NAME}...${RESET}"
+        echo ""
+        exit 0
+    else
+        echo ""
+        print_fail "Pre-push gate FAILED. Push is BLOCKED."
+        echo ""
+        echo -e "${RED}  Failed checks:${RESET}"
+        for check in "${FAILED_CHECKS[@]}"; do
+            echo -e "${RED}    ✘  ${check}${RESET}"
+        done
+        echo ""
+        echo -e "${YELLOW}  Fix failing tests, commit the fix, then push again.${RESET}"
+        echo -e "${YELLOW}  To skip checks (emergencies only): git push --no-verify${RESET}"
+        echo ""
+        exit 1
+    fi
+}
+
+main "$@"

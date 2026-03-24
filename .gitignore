@@ -1,0 +1,29 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+htmlcov/
+coverage.xml
+*.egg-info/
+
+# Database 
+database/results.db
+
+# Logs
+logs/
+
+# Environment variables
+.env
+.env.local
+
+# VS Code
+.vscode/
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Temp files
+temp_commit.txt
