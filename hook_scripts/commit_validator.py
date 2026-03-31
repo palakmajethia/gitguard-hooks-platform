@@ -71,7 +71,7 @@ SUBJECT_LINE_REGEX = re.compile(
 COMMENT_PREFIXES = ("#",)
 
 
-def read_commit_message(filepath: str) -> str | None:
+def read_commit_message(filepath: str):
     """
     Reads the commit message file and returns its content,
     stripping comment lines (lines starting with #).

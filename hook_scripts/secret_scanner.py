@@ -153,7 +153,7 @@ def get_staged_files() -> list[str]:
     return [f for f in files if f]
 
 
-def get_staged_file_content(filepath: str) -> str | None:
+def get_staged_file_content(filepath: str):
     """
     Reads the staged version of a file using git show.
     Returns file content as string, or None if unreadable / binary.
